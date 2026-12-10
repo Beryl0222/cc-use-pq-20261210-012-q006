@@ -5,6 +5,10 @@ export interface Passage extends Position {
   readonly language: string;
   readonly text: string;
 }
+export type Audience = "public" | "internal";
+export function isAudience(value: unknown): value is Audience {
+  return value === "public" || value === "internal";
+}
 export interface Citation extends Position {
   readonly passage: string;
   readonly from: number;
@@ -12,6 +16,7 @@ export interface Citation extends Position {
   readonly medium: string;
   readonly start: number;
   readonly stop: number;
+  readonly audience: Audience;
   readonly alternate?: string;
 }
 
@@ -65,14 +70,15 @@ function openPassage(mark: Extract<Mark, { attributes: unknown }>): Passage {
 }
 
 function readCitation(mark: Extract<Mark, { attributes: unknown }>): Citation {
-  const a = attributes(mark, ["passage", "from", "to", "media", "start", "stop", "alternate"]);
+  const a = attributes(mark, ["passage", "from", "to", "media", "start", "stop", "alternate", "audience"]);
   const from = minute(a.from, "text lower bound");
   const to = minute(a.to, "text upper bound");
   const start = minute(a.start, "media start");
   const stop = minute(a.stop, "media stop");
   if (from >= to || start >= stop) throw new Error("empty citation window");
+  if (a.audience !== undefined && !isAudience(a.audience)) throw new Error("invalid audience");
   return { passage: key(a.passage, "passage"), from, to, medium: key(a.media, "media"),
-    start, stop, begin: mark.begin, end: mark.end,
+    start, stop, begin: mark.begin, end: mark.end, audience: a.audience ?? "public",
     ...(a.alternate === undefined ? {} : { alternate: key(a.alternate, "alternate media") }) };
 }
 

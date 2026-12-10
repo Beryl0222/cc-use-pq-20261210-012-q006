@@ -1,23 +1,38 @@
-import { coverage, order, type Medium, type Window } from "./catalogue.js";
-import type { Citation } from "./edition.js";
+import { clearanceFor, coverage, order, type Clearance, type ClearanceState, type Medium, type Window } from "./catalogue.js";
+import type { Audience, Citation } from "./edition.js";
 import type { SourceEdition } from "./receipts.js";
+
+export type SelectionStatus = "available" | "missing" | "not_received" | "withdrawn" |
+  "wrong_language" | "outside_media" | "missing_coverage" | ClearanceState;
 
 interface Selection {
   id: string;
-  status: "available" | "missing" | "not_received" | "withdrawn" | "wrong_language" | "outside_media" | "missing_coverage";
+  status: SelectionStatus;
   gaps: Window[];
+  /** Clearance that decided the outcome, when one was consulted. */
+  clearance?: string;
 }
 
-function candidate(media: ReadonlyMap<string, Medium>, id: string, cite: Citation, language: string, cutoff: number): Selection {
+function candidate(media: ReadonlyMap<string, Medium>, id: string, cite: Citation, language: string,
+  cutoff: number, clearances: readonly Clearance[] | undefined): Selection {
   const medium = media.get(id);
-  const outcome = (status: Selection["status"], gaps: Window[] = []) => ({ id, status, gaps });
+  const outcome = (status: SelectionStatus, gaps: Window[] = []): Selection => ({ id, status, gaps });
   if (!medium) return outcome("missing");
   if (medium.received > cutoff) return outcome("not_received");
   if (medium.withdrawn !== undefined && medium.withdrawn <= cutoff) return outcome("withdrawn");
   if (!medium.languages.includes(language)) return outcome("wrong_language");
   if (medium.duration < cite.stop) return outcome("outside_media");
   const gaps = coverage(medium.available, cite);
-  return outcome(gaps.length ? "missing_coverage" : "available", gaps);
+  if (gaps.length) return outcome("missing_coverage", gaps);
+  // A readable medium is not by itself a publication right: a public citation
+  // must fall inside a permission granted to the public and in force at the
+  // decision time. In-house citations may view the whole frame.
+  if (clearances !== undefined && cite.audience === "public") {
+    const verdict = clearanceFor(clearances, id, cite.audience, { start: cite.start, stop: cite.stop }, cutoff);
+    return { id, status: verdict.state, gaps: [],
+      ...(verdict.clearance === undefined ? {} : { clearance: verdict.clearance }) };
+  }
+  return outcome("available");
 }
 
 function conflicting(groups: Map<string, Citation[]>): ReadonlySet<Citation> {
@@ -40,6 +55,7 @@ interface Finding {
   passage: string;
   from: number;
   to: number;
+  audience: Audience;
   status: "approved" | "alternate" | "unresolved" | "bad_passage" | "bad_excerpt" | "clash";
   start: number;
   stop: number;
@@ -49,7 +65,8 @@ interface Finding {
   quoted?: string;
 }
 
-export function review(source: SourceEdition, media: ReadonlyMap<string, Medium>, cutoff: number) {
+export function review(source: SourceEdition, media: ReadonlyMap<string, Medium>, cutoff: number,
+  clearances?: readonly Clearance[]) {
   const article = source.edition;
   const passages = new Map(article.passages.map(item => [item.id, { row: item, glyphs: Array.from(item.text) }]));
   const outcomes: Finding[] = [];
@@ -57,15 +74,18 @@ export function review(source: SourceEdition, media: ReadonlyMap<string, Medium>
   for (const cite of article.citations) {
     const match = passages.get(cite.passage);
     if (!match || cite.to > match.glyphs.length) continue;
-    const before = claims.get(cite.passage) ?? [];
+    // Overlap disputes are scoped to one audience: an in-house view of another
+    // crop does not by itself block the public edition, and vice versa.
+    const key = cite.passage + "\u0000" + cite.audience;
+    const before = claims.get(key) ?? [];
     before.push(cite);
-    claims.set(cite.passage, before);
+    claims.set(key, before);
   }
   const overlaps = conflicting(claims);
   for (const cite of article.citations) {
     const p = passages.get(cite.passage);
     const base = { passage: cite.passage, from: cite.from, to: cite.to, start: cite.start, stop: cite.stop,
-      location: { begin: cite.begin, end: cite.end }, review: [] as Selection[] };
+      audience: cite.audience, location: { begin: cite.begin, end: cite.end }, review: [] as Selection[] };
     if (!p) {
       outcomes.push({ ...base, status: "bad_passage" });
       continue;
@@ -79,8 +99,8 @@ export function review(source: SourceEdition, media: ReadonlyMap<string, Medium>
       outcomes.push({ ...base, status: "clash", quoted: text });
       continue;
     }
-    const picks = [candidate(media, cite.medium, cite, p.row.language, cutoff)];
-    if (cite.alternate) picks.push(candidate(media, cite.alternate, cite, p.row.language, cutoff));
+    const picks = [candidate(media, cite.medium, cite, p.row.language, cutoff, clearances)];
+    if (cite.alternate) picks.push(candidate(media, cite.alternate, cite, p.row.language, cutoff, clearances));
     const choice = picks.findIndex(item => item.status === "available");
     outcomes.push({ ...base, status: choice < 0 ? "unresolved" : choice === 0 ? "approved" : "alternate",
       review: picks, quoted: text, ...(choice < 0 ? {} : { selected: picks[choice].id }) });

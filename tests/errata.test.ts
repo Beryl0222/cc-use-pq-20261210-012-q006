@@ -32,7 +32,8 @@ test("corrected text checks original codepoints and requires independent same-co
   const positive = await read(30);
   assert.equal(positive.findings[0].reason, "ready_for_edit");
   assert.deepEqual(positive.findings[0].verifiedBy?.map(row => row.editor), ["Verifier"]);
-  assert.deepEqual(positive.findings[0].affectedCitations, [{ from: 1, to: 4, media: "Primary" }]);
+  assert.deepEqual(positive.findings[0].affectedCitations, [{ article: "Canal", passage: "Lead", from: 1, to: 4,
+    audience: "public", medium: "Primary", publicFacing: true }]);
   const late = await read(35);
   assert.equal(late.findings[0].reason, "review_disputed");
   assert.equal(late.findings[0].verifiedBy?.length, 2);
@@ -59,4 +60,37 @@ test("wrong edition and changed original content cannot claim a reviewed correct
   await assert.rejects(read, /source changed/);
   await w.json("notices.json", { ...record, report: "a".repeat(64), notices: [notice] });
   await assert.rejects(read, /another report/);
+});
+
+test("a cross-line correction names every affected audience, and late permission changes are surfaced", async t => {
+  const w = await fixture();
+  t.after(w.close);
+  const cite = '<cite passage="Lead" from="1" to="4" media="Primary" alternate="Spare" start="15" stop="25" audience="public"/>'
+    + '<cite passage="Lead" from="1" to="3" media="Primary" start="40" stop="50" audience="internal"/>';
+  await writeFile(w.get("old.xml"), old.replace(/<cite[^>]*\/>/, cite));
+  const archive = w.get("issued.json");
+  const { checksum } = await issue(w.inputs, 22, archive);
+  const path = w.get("notices.json");
+  const crossLine = { id: "Cross", article: "Canal", revision: 1, passage: "Lead", from: 1, to: 3,
+    old: "巷𠀀", proposed: "巷河", editor: "Editor", received: 25 };
+  await w.json("notices.json", { schema: "gazette-errata/1", report: checksum,
+    reviewers: ["Editor", "Verifier"], notices: [crossLine],
+    reviews: [{ notice: "Cross", editor: "Verifier", observed: 27, decision: "support",
+      content: digest(crossLine) }],
+    permissions: [
+      { id: "Withdraw", clearance: "NearPublic", action: "withdraw", effective: 30, received: 40 },
+      { id: "Future", clearance: "NearPublic", action: "grant", effective: 60, received: 70 },
+    ] });
+  const verdict = await correctionDesk(archive, w.inputs.manifest, path, 45);
+  const cross = verdict.findings.find(row => row.id === "Cross");
+  assert.ok(cross && cross.affectedCitations);
+  assert.deepEqual(cross.affectedCitations.map(row => [row.from, row.to, row.audience]),
+    [[1, 4, "public"], [1, 3, "internal"]]);
+  assert.deepEqual(cross.affectedCitations.map(row => row.publicFacing), [true, false]);
+  // A withdrawal that arrives after the fact is visible without being applied
+  // to the signed edition.
+  assert.deepEqual(verdict.permissions.map(row => [row.id, row.action, row.effective]),
+    [["Withdraw", "withdraw", 30]]);
+  const beforeReceipt = await correctionDesk(archive, w.inputs.manifest, path, 35);
+  assert.deepEqual(beforeReceipt.permissions, []);
 });

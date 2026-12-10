@@ -14,6 +14,13 @@ interface Asset {
   length: number;
 }
 
+export type AssetState = "verified" | "file_missing" | "not_regular" | "length_mismatch" | "digest_mismatch";
+export interface AssetObservation {
+  state: AssetState | "not_listed";
+  length?: number;
+  hash?: string;
+}
+
 const perAsset = 96 * 1024 * 1024;
 
 function localFile(value: unknown) {
@@ -39,12 +46,12 @@ async function assetIndex(path: string) {
   return result;
 }
 
-async function checkAsset(root: string, asset: Asset) {
+async function checkAsset(root: string, asset: Asset): Promise<AssetObservation> {
   let file: string;
   try {
     file = await realpath(resolve(root, asset.file));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "file_missing";
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { state: "file_missing" };
     throw error;
   }
   const inside = relative(root, file);
@@ -54,24 +61,36 @@ async function checkAsset(root: string, asset: Asset) {
   const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const before = await handle.stat({ bigint: true });
-    if (!before.isFile()) return "not_regular";
-    if (before.size !== BigInt(asset.length)) return "length_mismatch";
+    if (!before.isFile()) return { state: "not_regular" };
     const hash = createHash("sha256");
     let count = 0;
     for await (const chunk of handle.createReadStream({ autoClose: false })) {
       count += chunk.length;
-      if (count > asset.length) return "length_mismatch";
+      if (count > asset.length) return { state: "length_mismatch", length: count };
       hash.update(chunk);
     }
     const after = await handle.stat({ bigint: true });
     if (before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) {
       throw new Error("asset changed during read");
     }
-    if (count !== asset.length) return "length_mismatch";
-    return hash.digest("hex") === asset.hash ? "verified" : "digest_mismatch";
+    const observed = hash.digest("hex");
+    if (count !== asset.length) return { state: "length_mismatch", length: count, hash: observed };
+    return { state: observed === asset.hash ? "verified" : "digest_mismatch", length: count, hash: observed };
   } finally {
     await handle.close();
   }
+}
+
+/**
+ * Observe one asset from an inventory against the file on disk. Used both by
+ * bundle auditing and by the internal proof of a public delivery, where the
+ * observed hash is compared with the hash sealed at delivery time.
+ */
+export async function observeAsset(inventory: string, id: string): Promise<AssetObservation> {
+  const assets = await assetIndex(inventory);
+  const asset = assets.get(id);
+  if (!asset) return { state: "not_listed" };
+  return checkAsset(await realpath(dirname(inventory)), asset);
 }
 
 export async function auditBundle(report: string, inventory: string, maximumBytes: number) {
@@ -99,7 +118,7 @@ export async function auditBundle(report: string, inventory: string, maximumByte
       deferred.push({ ...finding, reason: "byte_budget" });
       continue;
     }
-    const state = await checkAsset(directory, asset);
+    const state = (await checkAsset(directory, asset)).state;
     if (state !== "verified") {
       deferred.push({ ...finding, reason: state });
       continue;

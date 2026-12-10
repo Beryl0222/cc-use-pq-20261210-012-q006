@@ -3,6 +3,8 @@ import { compare, issue, preview, trace, verify } from "./archive.js";
 import { auditBundle, issueBundle, verifyBundle } from "./bundle.js";
 import { explain } from "./catalogue-diff.js";
 import { desk } from "./copydesk.js";
+import { deliveryQueue, internalAudit, issueInternalAudit, issuePublicDelivery,
+  publicDelivery, verifyInternalAudit, verifyPublicDelivery } from "./delivery.js";
 import { correctionDesk } from "./errata.js";
 import { compareExhibits, issueExhibit, verifyExhibit } from "./exhibit-record.js";
 import { exhibition } from "./exhibition.js";
@@ -11,6 +13,7 @@ import { identifier } from "./catalogue.js";
 import { minute } from "./edition.js";
 
 const catalogue = ["manifest", "catalogue", "width"];
+const delivery = ["report", "catalogue", "manifest", "assets", "cutoff"];
 const commands: Record<string, string[]> = {
   "issue-exhibit": ["report", "proofs", "assets", "plan", "cutoff", "output"],
   "verify-exhibit": ["report", "proofs", "assets", "plan", "exhibit"],
@@ -20,6 +23,11 @@ const commands: Record<string, string[]> = {
   bundle: ["report", "assets", "budget", "output"], "verify-bundle": ["report", "assets", "bundle"],
   preview: [...catalogue, "cutoff"], issue: [...catalogue, "cutoff", "output"],
   verify: [...catalogue, "report"], trace: ["report", "manifest", "article"], compare: ["before", "after"],
+  "public-delivery": [...delivery, "output"], "issue-delivery": [...delivery, "output"],
+  "verify-delivery": ["report", "catalogue", "manifest", "assets", "delivery"],
+  "internal-audit": [...delivery, "output"], "issue-audit": [...delivery, "output"],
+  "verify-audit": ["report", "catalogue", "manifest", "assets", "audit", "delivery"],
+  "delivery-queue": delivery,
 };
 
 async function main(argv: string[]) {
@@ -51,6 +59,21 @@ async function main(argv: string[]) {
   }
   if (command === "errata") return correctionDesk(get("report"), get("manifest"),
     get("notices"), minute(get("cutoff"), "cutoff"));
+  if (command.startsWith("public-delivery") || command.startsWith("issue-delivery") ||
+      command.startsWith("internal-audit") || command.startsWith("issue-audit") ||
+      command.startsWith("verify-delivery") || command.startsWith("verify-audit") ||
+      command === "delivery-queue") {
+    const source = { report: get("report"), catalogue: get("catalogue"), manifest: get("manifest"),
+      assets: get("assets") };
+    if (command === "verify-delivery") return verifyPublicDelivery(source, get("delivery"));
+    if (command === "verify-audit") return verifyInternalAudit(source, get("audit"), get("delivery"));
+    const cutoff = minute(get("cutoff"), "cutoff");
+    if (command === "public-delivery") return publicDelivery(source, cutoff);
+    if (command === "issue-delivery") return issuePublicDelivery(source, cutoff, get("output"));
+    if (command === "internal-audit") return internalAudit(source, cutoff);
+    if (command === "issue-audit") return issueInternalAudit(source, cutoff, get("output"));
+    return deliveryQueue(source, cutoff);
+  }
   if (command === "check-pages") return checkPages(get("report"), get("proofs"), minute(get("cutoff"), "cutoff"));
   if (command === "bundle") {
     const limit = minute(get("budget"), "byte budget");

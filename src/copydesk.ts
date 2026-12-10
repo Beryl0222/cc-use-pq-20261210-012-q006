@@ -1,5 +1,6 @@
 import { readReport, digest, type Report } from "./archive.js";
 import { order } from "./catalogue.js";
+import type { Audience } from "./edition.js";
 
 interface Coordinate {
   article: string;
@@ -13,6 +14,7 @@ interface Publication extends Coordinate {
   start: number;
   stop: number;
   excerpt: string;
+  audience: Audience;
 }
 interface Work extends Coordinate {
   revision: number;
@@ -30,7 +32,7 @@ export function splitReport(report: Report) {
       if (finding.status === "approved" || finding.status === "alternate") {
         if (!finding.selected || finding.quoted === undefined) throw new Error("incomplete approved position");
         placements.push({ ...base, medium: finding.selected, start: finding.start,
-          stop: finding.stop, excerpt: finding.quoted });
+          stop: finding.stop, excerpt: finding.quoted, audience: finding.audience });
       } else queue.push({ ...base, reason: finding.status,
         attempted: finding.review.map(row => ({ id: row.id, status: row.status })) });
     }

@@ -22,6 +22,42 @@ interface Review {
   content: string;
 }
 
+interface Permission {
+  id: string;
+  clearance: string;
+  action: "withdraw" | "grant";
+  effective: number;
+  received: number;
+}
+
+interface AffectedCitation {
+  article: string;
+  passage: string;
+  from: number;
+  to: number;
+  audience: "public" | "internal";
+  medium: string | null;
+  publicFacing: boolean;
+}
+
+interface Finding {
+  id: string;
+  reason: string;
+  notice?: Erratum;
+  notices?: Erratum[];
+  fingerprint?: string;
+  verifiedBy?: Review[];
+  affectedCitations?: AffectedCitation[];
+}
+
+function parsePermission(value: unknown): Permission {
+  const row = fields(value, ["id", "clearance", "action", "effective", "received"], "permission change");
+  if (row.action !== "withdraw" && row.action !== "grant") throw new Error("invalid permission action");
+  return { id: identifier(row.id, "permission change"), clearance: identifier(row.clearance, "clearance"),
+    action: row.action, effective: integer(row.effective, "permission effective"),
+    received: integer(row.received, "permission receipt") };
+}
+
 function text(value: unknown, label: string) {
   if (typeof value !== "string" || !value.trim() || Buffer.byteLength(value) > 4096 || value.includes("\0")) {
     throw new Error("invalid " + label);
@@ -84,19 +120,25 @@ async function currentText(archive: string, manifest: string, article: string, p
 export async function correctionDesk(archive: string, manifest: string, input: string, cutoff: number) {
   const { checksum, report } = await readReport(archive);
   integer(cutoff, "notice cutoff", report.cutoff);
-  const value = fields(await jsonInput(input), ["schema", "report", "reviewers", "notices", "reviews"], "corrections");
+  const value = fields(await jsonInput(input), ["schema", "report", "reviewers", "notices", "reviews",
+    "permissions"], "corrections");
   if (value.schema !== "gazette-errata/1" || value.report !== checksum) throw new Error("corrections refer to another report");
   const reviewers = rows(value.reviewers, 400, item => identifier(item, "reviewer"));
   const validEditors = new Set(reviewers);
   if (validEditors.size !== reviewers.length) throw new Error("duplicate reviewer");
   const notices = rows(value.notices, 5000, parseNotice).filter(item => item.received <= cutoff);
   const reviews = rows(value.reviews, 20_000, parseReview).filter(item => item.observed <= cutoff);
+  // Late permission changes (a withdrawal that arrives after the approval
+  // period, or a clearance granted late) are recorded here rather than by
+  // rewriting the signed edition.
+  const permissions = value.permissions === undefined ? []
+    : rows(value.permissions, 2000, parsePermission).filter(item => item.received <= cutoff);
   const archiveArticles = new Map(report.articles.map(article => [article.article, article]));
   const duplicates = new Map<string, Erratum[]>();
   const reviewIndex = new Map<string, Review[]>();
   for (const item of notices) append(duplicates, item.id, item);
   for (const item of reviews) append(reviewIndex, item.notice, item);
-  const findings = [];
+  const findings: Finding[] = [];
   const texts = new Map<string, string[] | null>();
   for (const [id, group] of [...duplicates].sort(([a], [b]) => order(a, b))) {
     const unique = [...new Map(group.map(item => [digest(item), item]))];
@@ -120,13 +162,21 @@ export async function correctionDesk(archive: string, manifest: string, input: s
     const acceptable = (reviewIndex.get(id) ?? []).filter(row => row.editor !== notice.editor
       && validEditors.has(row.editor) && row.observed >= notice.received && row.content === fingerprint)
       .sort((a, b) => order(a.editor, b.editor) || a.observed - b.observed || order(a.decision, b.decision));
+    // A correction is located on the exact text span it names. Because that
+    // span may cross several citations, each affected position is reported with
+    // its own audience so an editor can see which crops may face the public.
     const overlaps = article.outcomes.filter(row => row.passage === notice.passage &&
-      row.from < notice.to && notice.from < row.to).map(row => ({ from: row.from, to: row.to, media: row.selected ?? null }));
+      row.from < notice.to && notice.from < row.to)
+      .map(row => ({ article: notice.article, passage: row.passage, from: row.from, to: row.to,
+        audience: row.audience, medium: row.selected ?? null, publicFacing: row.audience === "public" }));
     const reason = acceptable.some(row => row.decision === "dispute") ? "review_disputed"
       : acceptable.some(row => row.decision === "support") ? "ready_for_edit" : "awaiting_review";
     findings.push({ id, notice, fingerprint, reason, verifiedBy: acceptable, affectedCitations: overlaps });
   }
   const unknownReviews = reviews.filter(row => !duplicates.has(row.notice))
     .sort((a, b) => order(a.notice, b.notice) || order(a.editor, b.editor) || a.observed - b.observed);
-  return { book: report.book, report: checksum, cutoff, findings, unknownReviews };
+  return { book: report.book, report: checksum, cutoff, findings, unknownReviews,
+    permissions: [...permissions].sort((a, b) => order(a.clearance, b.clearance) ||
+      a.effective - b.effective || order(a.id, b.id)).map(row => ({ ...row,
+        affectsPublicCrops: true })) };
 }

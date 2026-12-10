@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { open, link, unlink } from "node:fs/promises";
 import { dirname, basename, join } from "node:path";
-import { fields, identifier, integer, order, readRules } from "./catalogue.js";
+import { fields, identifier, integer, order, readRules, type Medium } from "./catalogue.js";
 import { reconstruct } from "./history.js";
 import { collectSources, jsonInput, readBounded, sourceFiles } from "./inputs.js";
 import { sha } from "./receipts.js";
@@ -27,20 +27,30 @@ export async function preview(input: Inputs, cutoff: number) {
   const rules = readRules(await jsonInput(input.catalogue));
   const sources = await collectSources(input.manifest, input.width);
   const material = reconstruct(sources, rules.ownership, cutoff);
-  const media = new Map(rules.media.map(row => [row.id, row]));
-  const articles = material.editions.map(item => review(item, media, cutoff));
+  const media = new Map<string, Medium>(rules.media.map(row => [row.id, row]));
+  const articles = material.editions.map(item => review(item, media, cutoff, rules.clearances));
   return {
     schema: "gazette-review/1",
     book: rules.book,
     cutoff,
     catalogue: digest(rules),
+    // The immutable half of the catalogue. Clearances may legitimately change
+    // after signoff (a permission can be withdrawn late), so the public
+    // delivery compares this digest instead of the full catalogue digest.
+    catalogueBase: digest({ book: rules.book, ownership: rules.ownership, media: rules.media }),
     sources: sources.map(({ editions: _editions, ...rest }) => rest),
+    materials: rules.media.map(({ id, digest: seal }) => ({ id, ...(seal === undefined ? {} : { digest: seal }) })),
     receipts: material.decisions,
     articles,
   };
 }
 
 export type Report = Awaited<ReturnType<typeof preview>>;
+
+/** Read and validate a catalogue from disk, keeping any crop clearances. */
+export async function readRulesFrom(file: string) {
+  return readRules(await jsonInput(file));
+}
 
 export async function writeNew(file: string, value: unknown) {
   const pending = join(dirname(file), "." + basename(file) + "." + randomUUID());
@@ -68,9 +78,11 @@ export async function issue(input: Inputs, cutoff: number, destination: string) 
 export async function readReport(file: string) {
   const decoded = fields(await jsonInput(file, 32 * 1024 * 1024), ["checksum", "report"], "archive");
   if (decoded.checksum !== digest(decoded.report)) throw new Error("archive checksum mismatch");
-  const report = fields(decoded.report, ["schema", "book", "cutoff", "catalogue", "sources", "receipts", "articles"], "report");
+  const report = fields(decoded.report,
+    ["schema", "book", "cutoff", "catalogue", "catalogueBase", "sources", "materials", "receipts", "articles"],
+    "report");
   if (report.schema !== "gazette-review/1" || !Array.isArray(report.sources) || !Array.isArray(report.articles)
-      || !Array.isArray(report.receipts)) throw new Error("invalid report content");
+      || !Array.isArray(report.receipts) || !Array.isArray(report.materials)) throw new Error("invalid report content");
   identifier(report.book, "book");
   integer(report.cutoff, "cutoff");
   return { checksum: decoded.checksum as string, report: report as unknown as Report };
@@ -79,9 +91,17 @@ export async function readReport(file: string) {
 export async function verify(input: Inputs, file: string) {
   const { checksum, report } = await readReport(file);
   const observed = await preview(input, report.cutoff);
-  if (observed.catalogue !== report.catalogue) throw new Error("catalogue changed");
+  // Clearances may be recorded late (a permission can be withdrawn after the
+  // fact) and a withdrawal after the signed cutoff leaves these decisions
+  // untouched. Compare the immutable catalogue and the actual decisions, not
+  // the full catalogue digest.
+  if (report.catalogueBase !== undefined && observed.catalogueBase !== report.catalogueBase) {
+    throw new Error("catalogue changed");
+  }
   if (digest(observed.sources) !== digest(report.sources)) throw new Error("source inventory changed");
-  if (digest(observed) !== checksum) throw new Error("review decisions changed");
+  const decisions = { ...observed, catalogue: report.catalogue,
+    ...(report.catalogueBase === undefined ? {} : { catalogueBase: report.catalogueBase }) };
+  if (digest(decisions) !== checksum) throw new Error("review decisions changed");
   return { checksum, verified: true, cutoff: report.cutoff };
 }
 
