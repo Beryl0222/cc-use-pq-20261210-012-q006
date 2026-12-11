@@ -6,18 +6,21 @@ interface Selection {
   id: string;
   status: "available" | "missing" | "not_received" | "withdrawn" | "wrong_language" | "outside_media" | "missing_coverage";
   gaps: Window[];
+  clearance: Window[];
 }
 
 function candidate(media: ReadonlyMap<string, Medium>, id: string, cite: Citation, language: string, cutoff: number): Selection {
   const medium = media.get(id);
-  const outcome = (status: Selection["status"], gaps: Window[] = []) => ({ id, status, gaps });
+  const outcome = (status: Selection["status"], gaps: Window[] = [], clearance: Window[] = []) =>
+    ({ id, status, gaps, clearance });
   if (!medium) return outcome("missing");
   if (medium.received > cutoff) return outcome("not_received");
   if (medium.withdrawn !== undefined && medium.withdrawn <= cutoff) return outcome("withdrawn");
   if (!medium.languages.includes(language)) return outcome("wrong_language");
   if (medium.duration < cite.stop) return outcome("outside_media");
   const gaps = coverage(medium.available, cite);
-  return outcome(gaps.length ? "missing_coverage" : "available", gaps);
+  if (gaps.length) return outcome("missing_coverage", gaps);
+  return outcome("available", [], coverage(medium.cleared, cite));
 }
 
 function conflicting(groups: Map<string, Citation[]>): ReadonlySet<Citation> {
@@ -40,13 +43,14 @@ interface Finding {
   passage: string;
   from: number;
   to: number;
-  status: "approved" | "alternate" | "unresolved" | "bad_passage" | "bad_excerpt" | "clash";
+  status: "approved" | "alternate" | "restricted" | "unresolved" | "bad_passage" | "bad_excerpt" | "clash";
   start: number;
   stop: number;
   location: { begin: number; end: number };
   review: Selection[];
   selected?: string;
   quoted?: string;
+  clearance?: Window[];
 }
 
 export function review(source: SourceEdition, media: ReadonlyMap<string, Medium>, cutoff: number) {
@@ -81,9 +85,19 @@ export function review(source: SourceEdition, media: ReadonlyMap<string, Medium>
     }
     const picks = [candidate(media, cite.medium, cite, p.row.language, cutoff)];
     if (cite.alternate) picks.push(candidate(media, cite.alternate, cite, p.row.language, cutoff));
-    const choice = picks.findIndex(item => item.status === "available");
-    outcomes.push({ ...base, status: choice < 0 ? "unresolved" : choice === 0 ? "approved" : "alternate",
-      review: picks, quoted: text, ...(choice < 0 ? {} : { selected: picks[choice].id }) });
+    const open = picks.findIndex(item => item.status === "available" && item.clearance.length === 0);
+    if (open >= 0) {
+      outcomes.push({ ...base, status: open === 0 ? "approved" : "alternate",
+        review: picks, quoted: text, selected: picks[open].id });
+      continue;
+    }
+    const internal = picks.findIndex(item => item.status === "available");
+    if (internal >= 0) {
+      outcomes.push({ ...base, status: "restricted", review: picks, quoted: text,
+        selected: picks[internal].id, clearance: picks[internal].clearance });
+      continue;
+    }
+    outcomes.push({ ...base, status: "unresolved", review: picks, quoted: text });
   }
   return { article: article.article, revision: article.revision, source: source.source,
     edition: { begin: article.begin, end: article.end, checksum: source.checksum },

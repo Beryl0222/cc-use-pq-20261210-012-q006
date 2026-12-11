@@ -1,5 +1,5 @@
 import { readReport, digest, type Report } from "./archive.js";
-import { order } from "./catalogue.js";
+import { order, type Window } from "./catalogue.js";
 
 interface Coordinate {
   article: string;
@@ -14,6 +14,9 @@ interface Publication extends Coordinate {
   stop: number;
   excerpt: string;
 }
+interface Restricted extends Publication {
+  gaps: Window[];
+}
 interface Work extends Coordinate {
   revision: number;
   reason: string;
@@ -22,6 +25,7 @@ interface Work extends Coordinate {
 
 export function splitReport(report: Report) {
   const placements: Publication[] = [];
+  const restricted: Restricted[] = [];
   const queue: Work[] = [];
   for (const article of report.articles) {
     for (const finding of article.outcomes) {
@@ -31,6 +35,12 @@ export function splitReport(report: Report) {
         if (!finding.selected || finding.quoted === undefined) throw new Error("incomplete approved position");
         placements.push({ ...base, medium: finding.selected, start: finding.start,
           stop: finding.stop, excerpt: finding.quoted });
+      } else if (finding.status === "restricted") {
+        if (!finding.selected || finding.quoted === undefined || !finding.clearance) {
+          throw new Error("incomplete restricted position");
+        }
+        restricted.push({ ...base, medium: finding.selected, start: finding.start,
+          stop: finding.stop, excerpt: finding.quoted, gaps: finding.clearance });
       } else queue.push({ ...base, reason: finding.status,
         attempted: finding.review.map(row => ({ id: row.id, status: row.status })) });
     }
@@ -38,14 +48,15 @@ export function splitReport(report: Report) {
   function sort(a: Coordinate, b: Coordinate) {
     return order(a.article, b.article) || order(a.passage, b.passage) || a.from - b.from || a.to - b.to;
   }
-  return { placements: placements.sort(sort), queue: queue.sort(sort) };
+  return { placements: placements.sort(sort), restricted: restricted.sort(sort), queue: queue.sort(sort) };
 }
 
 export async function desk(path: string, focus?: string) {
   const { checksum, report } = await readReport(path);
-  const { placements, queue } = splitReport(report);
+  const { placements, restricted, queue } = splitReport(report);
   if (focus && !report.articles.some(row => row.article === focus)) throw new Error("article missing from report");
   const permitted = placements.filter(row => !focus || row.article === focus);
+  const limited = restricted.filter(row => !focus || row.article === focus);
   const pending = queue.filter(row => !focus || row.article === focus);
   const groups = new Map<string, { count: number; articles: Set<string> }>();
   for (const row of pending) {
@@ -55,7 +66,7 @@ export async function desk(path: string, focus?: string) {
     groups.set(row.reason, current);
   }
   return { book: report.book, cutoff: report.cutoff, checksum,
-    placementChecksum: digest(permitted), placements: permitted, pending,
+    placementChecksum: digest(permitted), placements: permitted, restricted: limited, pending,
     totals: [...groups].sort(([a], [b]) => order(a, b)).map(([reason, counts]) => ({
       reason, count: counts.count, articles: [...counts.articles].sort(order),
     })) };

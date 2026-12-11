@@ -10,6 +10,7 @@ export interface Medium {
   languages: string[];
   duration: number;
   available: Window[];
+  cleared: Window[];
   received: number;
   withdrawn?: number;
 }
@@ -66,18 +67,23 @@ export function windows(values: Window[]) {
   return combined;
 }
 
-function medium(value: unknown): Medium {
-  const row = fields(value, ["id", "languages", "duration", "available", "received", "withdrawn"], "medium");
-  const duration = integer(row.duration, "duration", 1);
-  const received = integer(row.received, "medium receipt");
-  const languages = byId(rows(row.languages, 40, x => identifier(x, "language")), x => x);
-  if (!languages.length) throw new Error("medium needs a language");
-  const raw = rows(row.available, 2000, item => {
+function spans(value: unknown, duration: number) {
+  return rows(value, 2000, item => {
     const range = fields(item, ["start", "stop"], "media window");
     const start = integer(range.start, "media window start", 0, duration - 1);
     return { start, stop: integer(range.stop, "media window end", start + 1, duration) };
   });
-  return { id: identifier(row.id, "media id"), languages, duration, available: windows(raw), received,
+}
+
+function medium(value: unknown): Medium {
+  const row = fields(value, ["id", "languages", "duration", "available", "received", "withdrawn", "cleared"], "medium");
+  const duration = integer(row.duration, "duration", 1);
+  const received = integer(row.received, "medium receipt");
+  const languages = byId(rows(row.languages, 40, x => identifier(x, "language")), x => x);
+  if (!languages.length) throw new Error("medium needs a language");
+  const available = windows(spans(row.available, duration));
+  const cleared = row.cleared === undefined ? available : windows(spans(row.cleared, duration));
+  return { id: identifier(row.id, "media id"), languages, duration, available, cleared, received,
     ...(row.withdrawn === undefined ? {} : { withdrawn: integer(row.withdrawn, "withdrawal", received) }) };
 }
 

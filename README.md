@@ -8,13 +8,15 @@
 - 来件使用 UTF-8。条目标签 article 有 id、revision、received 和 publisher。后续版的 previous 填前版从开标签到闭标签的原始字节 SHA-256。结构错误退回对应文件，其它清单文件仍可受理。
 - 段落标签 passage 有 id 和 lang，只含文本，支持 amp、lt、gt、quot、apos 五种预定义实体。
 - 自闭合 cite 声明 passage、半开文字坐标 from 和 to、首选 media、可选 alternate，以及半开媒体时间 start 和 stop。文字坐标按 Unicode 码点计数。来件原始范围按字节计数。
-- 素材目录含 book、ownership 和 media。素材登记 id、languages、duration、received、可选 withdrawn 及可用区间 available。窗口允许合并相邻区间。引文需同语种且全程可用。文字声明相互重叠时暂停争议引文。重复来件与冲突正文分别登记。
+- 素材目录含 book、ownership 和 media。素材登记 id、languages、duration、received、可选 withdrawn 及可用区间 available。可选 cleared 登记获准面向公众的裁切区间，缺省时等同 available。窗口允许合并相邻区间。引文需同语种且全程可用；全程可用但未落入 cleared 的引文记为 restricted，仅馆内可查，不进入公开交付。文字声明相互重叠时暂停争议引文。重复来件与冲突正文分别登记。
 
 ## 使用
 
 依赖准备好后执行 npm run build，再用 npm run desk -- --help 查看各命令字段。preview 预览，issue 保存不可覆盖的版面审核档，verify 从同一份清单和目录复算。trace 复核具体来件字节，compare 比较两期的条目，explain 展开来件和选材变化。
 
-desk 列出编辑待办和可用引文。bundle 按实际需用素材的 ID 核对文件和可交付容量。同一份素材只占用一次预算。资产清单 assets 每项含 id、file、字节 length、SHA-256 hash。verify-bundle 以同一签发稿和资产清单重算分发清单。
+desk 列出编辑待办、受限引文和可用引文。bundle 按实际需用素材的 ID 核对文件和可交付容量。同一份素材只占用一次预算。资产清单 assets 每项含 id、file、字节 length、SHA-256 hash。verify-bundle 以同一签发稿和资产清单重算分发清单。
+
+desk 的 placements、bundle、check-pages 与 exhibit 等公开交付只含已获准裁切的来源说明与范围，不带出受限部分。desk 的 restricted 给出受限引文所选素材、裁切范围与未获准区间，供馆内对照当期目录核验为何未发；trace 与 verify 仍按清单复算原件字节，替换过的来件会被拒绝。
 
 npm test 执行全部测试。npm run acceptance 取合成来件签发两个期次，复验素材选择及原件。
 
